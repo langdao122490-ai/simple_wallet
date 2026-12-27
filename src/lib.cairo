@@ -1,14 +1,15 @@
-//! A tiny Starknet wallet contract.
+//! A tiny Starknet wallet contract (v1, upgradeable).
 //!
 //! The wallet is owned by one account. The owner can send ERC20 tokens that
-//! the wallet holds, and can hand ownership over to another address.
+//! the wallet holds, hand ownership over to another address, and upgrade the
+//! contract class in place (`replace_class_syscall`).
 //! Anyone can read the owner and token balances (view functions).
 //!
 //! `mock_token` is a minimal ERC20 used for tests and local demos.
 
 pub mod mock_token;
 
-use starknet::ContractAddress;
+use starknet::{ClassHash, ContractAddress};
 
 /// Public interface of the wallet (generates the ABI and the Dispatcher).
 #[starknet::interface]
@@ -29,6 +30,10 @@ pub trait ISimpleWallet<TContractState> {
 
     /// Returns how much of the ERC20 at `token` this wallet currently holds.
     fn token_balance(self: @TContractState, token: ContractAddress) -> u256;
+
+    /// Replaces the contract class in place. Only the owner can call it.
+    /// Storage (owner, balances, ...) is preserved by the upgrade.
+    fn upgrade(ref self: TContractState, new_class_hash: ClassHash);
 }
 
 #[starknet::contract]
@@ -36,7 +41,8 @@ mod SimpleWallet {
     use core::num::traits::Zero;
     use super::mock_token::{IERC20Dispatcher, IERC20DispatcherTrait};
     use starknet::storage::{StoragePointerReadAccess, StoragePointerWriteAccess};
-    use starknet::{ContractAddress, get_caller_address, get_contract_address};
+    use starknet::syscalls::replace_class_syscall;
+    use starknet::{ClassHash, ContractAddress, get_caller_address, get_contract_address};
 
     /// On-chain state. `owner` lives at slot sn_keccak("owner").
     #[storage]
@@ -50,6 +56,7 @@ mod SimpleWallet {
     enum Event {
         OwnershipTransferred: OwnershipTransferred,
         TokensSent: TokensSent,
+        Upgraded: Upgraded,
     }
 
     #[derive(Drop, starknet::Event)]
@@ -67,6 +74,12 @@ mod SimpleWallet {
         #[key]
         recipient: ContractAddress,
         amount: u256,
+    }
+
+    #[derive(Drop, starknet::Event)]
+    struct Upgraded {
+        #[key]
+        new_class_hash: ClassHash,
     }
 
     /// Runs once at deployment. `owner` comes from the deploy calldata.
@@ -121,6 +134,19 @@ mod SimpleWallet {
             let erc20 = IERC20Dispatcher { contract_address: token };
             // `get_contract_address()` is this wallet's own address.
             erc20.balance_of(get_contract_address())
+        }
+
+        fn upgrade(ref self: ContractState, new_class_hash: ClassHash) {
+            let caller = get_caller_address();
+            let owner = self.owner.read();
+            assert(caller == owner, 'Only owner can upgrade');
+            assert(!new_class_hash.is_zero(), 'Class hash is zero');
+
+            // Starknet's native upgrade: swap this contract's class hash in place.
+            // Storage stays untouched, so the new class must keep a compatible layout.
+            replace_class_syscall(new_class_hash).unwrap();
+
+            self.emit(Event::Upgraded(Upgraded { new_class_hash }));
         }
     }
 }
