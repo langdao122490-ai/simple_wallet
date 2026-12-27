@@ -91,6 +91,22 @@ fn test_cannot_send_more_than_balance() {
 }
 
 #[test]
+fn test_v2_tracks_total_sent_and_version() {
+    let wallet = deploy_wallet(addr('owner'));
+    let token = deploy_token();
+    token.mint(wallet.contract_address, 1_000);
+
+    assert(wallet.version() == 'v2', 'Version should be v2');
+    assert(wallet.get_total_sent() == 0, 'Total sent should start at 0');
+
+    start_cheat_caller_address(wallet.contract_address, addr('owner'));
+    wallet.send_token(token.contract_address, addr('recipient'), 400);
+    stop_cheat_caller_address(wallet.contract_address);
+
+    assert(wallet.get_total_sent() == 400, 'Total sent should be 400');
+}
+
+#[test]
 #[should_panic(expected: 'Amount is zero')]
 fn test_cannot_send_zero_amount() {
     let wallet = deploy_wallet(addr('owner'));

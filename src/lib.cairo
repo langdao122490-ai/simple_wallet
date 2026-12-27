@@ -34,6 +34,12 @@ pub trait ISimpleWallet<TContractState> {
     /// Replaces the contract class in place. Only the owner can call it.
     /// Storage (owner, balances, ...) is preserved by the upgrade.
     fn upgrade(ref self: TContractState, new_class_hash: ClassHash);
+
+    /// Returns the total amount of tokens sent through `send_token` (added in v2).
+    fn get_total_sent(self: @TContractState) -> u256;
+
+    /// Returns the contract version short string (added in v2).
+    fn version(self: @TContractState) -> felt252;
 }
 
 #[starknet::contract]
@@ -45,9 +51,11 @@ mod SimpleWallet {
     use starknet::{ClassHash, ContractAddress, get_caller_address, get_contract_address};
 
     /// On-chain state. `owner` lives at slot sn_keccak("owner").
+    /// v2 only APPENDS `total_sent` at a new slot, so the v1 layout stays valid.
     #[storage]
     struct Storage {
         owner: ContractAddress,
+        total_sent: u256,
     }
 
     /// All events emitted by the wallet.
@@ -127,6 +135,10 @@ mod SimpleWallet {
             let success = erc20.transfer(recipient, amount);
             assert(success, 'Token transfer failed');
 
+            // v2: track how much was sent in total (new storage slot, starts at 0
+            // on a contract that was upgraded from v1).
+            self.total_sent.write(self.total_sent.read() + amount);
+
             self.emit(Event::TokensSent(TokensSent { token, recipient, amount }));
         }
 
@@ -147,6 +159,16 @@ mod SimpleWallet {
             replace_class_syscall(new_class_hash).unwrap();
 
             self.emit(Event::Upgraded(Upgraded { new_class_hash }));
+        }
+
+        // ---- Added in v2 -------------------------------------------------
+
+        fn get_total_sent(self: @ContractState) -> u256 {
+            self.total_sent.read()
+        }
+
+        fn version(self: @ContractState) -> felt252 {
+            'v2'
         }
     }
 }
